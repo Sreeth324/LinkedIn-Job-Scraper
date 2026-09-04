@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LinkedIn Scraper — Hiring & Post Intelligence Dashboard</title>
+    <meta name="description" content="Powerful LinkedIn scraper for posts and hiring intelligence with real-time progress, smart deduplication, and export." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/static/css/style.css" />
+</head>
+<body>
+    <!-- ── Sidebar ──────────────────────────────────────────────────────── -->
+    <aside class="sidebar" id="sidebar">
+        <div class="sidebar-logo">
+            <span class="logo-icon">⚡</span>
+            <span class="logo-text">LI<span class="logo-accent">Scraper</span></span>
+        </div>
+
+        <!-- Credentials Section -->
+        <div class="sidebar-section">
+            <div class="section-label">
+                <span class="section-icon">🔐</span> LinkedIn Account
+            </div>
+            <div id="cred-status" class="cred-status-bar"></div>
+            <div id="cred-form" class="cred-form hidden">
+                <input type="email" id="li-email" class="input-field" placeholder="LinkedIn Email" autocomplete="email" />
+                <input type="password" id="li-password" class="input-field" placeholder="LinkedIn Password" autocomplete="current-password" />
+                <button class="btn btn-primary btn-sm" id="btn-save-creds">Save Securely</button>
+            </div>
+            <div id="cred-saved" class="cred-saved hidden">
+                <span class="cred-email-display" id="cred-email-display"></span>
+                <button class="btn btn-ghost btn-xs" id="btn-change-creds">Change</button>
+            </div>
+        </div>
+
+        <div class="divider"></div>
+
+        <!-- Search Filters Section -->
+        <div class="sidebar-section">
+            <div class="section-label"><span class="section-icon">🔍</span> Search Filters</div>
+
+            <label class="field-label">Job Role / Keyword</label>
+            <input type="text" id="filter-keyword" class="input-field" placeholder="e.g. Software Engineer, React, AI" />
+
+            <label class="field-label">Date Posted</label>
+            <div class="radio-group" id="date-filter">
+                <label class="radio-btn active" data-value="24h">
+                    <input type="radio" name="date" value="24h" /> Past 24h
+                </label>
+                <label class="radio-btn" data-value="week">
+                    <input type="radio" name="date" value="week" /> Past Week
+                </label>
+                <label class="radio-btn" data-value="month">
+                    <input type="radio" name="date" value="month" /> Past Month
+                </label>
+            </div>
+
+            <label class="field-label">Target Location</label>
+            <div class="radio-group" id="location-filter">
+                <label class="radio-btn active" data-value="global">
+                    <input type="radio" name="location" value="global" checked /> 🌐 Global
+                </label>
+                <label class="radio-btn" data-value="india">
+                    <input type="radio" name="location" value="india" /> 🇮🇳 India
+                </label>
+            </div>
+
+            <!-- Optional India City/State selection -->
+            <div id="india-options-container" class="india-options hidden">
+                <label class="field-label">City or State in India <span class="badge-optional">Optional</span></label>
+                <input type="text" id="filter-location-name" class="input-field input-sm" placeholder="e.g. Bangalore, Mumbai, Delhi NCR..." />
+                <div class="city-chips" id="city-chips">
+                    <span class="city-chip" data-city="Bangalore">Bangalore</span>
+                    <span class="city-chip" data-city="Mumbai">Mumbai</span>
+                    <span class="city-chip" data-city="Delhi NCR">Delhi NCR</span>
+                    <span class="city-chip" data-city="Hyderabad">Hyderabad</span>
+                    <span class="city-chip" data-city="Pune">Pune</span>
+                    <span class="city-chip" data-city="Remote">Remote</span>
+                </div>
+            </div>
+
+            <label class="field-label">Batch Size <span class="badge-count" id="batch-display">40</span></label>
+            <input type="range" id="batch-size" min="10" max="150" value="40" class="range-slider" />
+            <div class="range-labels"><span>10</span><span>150</span></div>
+        </div>
+
+        <div class="divider"></div>
+
+        <!-- Hiring Terms -->
+        <div class="sidebar-section">
+            <div class="section-label"><span class="section-icon">🎯</span> Hiring Terms Filter</div>
+            <div id="hiring-terms-list" class="tags-container"></div>
+            <div class="add-term-row">
+                <input type="text" id="new-term-input" class="input-field input-sm" placeholder="Add term..." />
+                <button class="btn btn-ghost btn-xs" id="btn-add-term">+</button>
+            </div>
+        </div>
+
+        <div class="divider"></div>
+
+        <!-- Scrape Button -->
+        <div class="sidebar-section">
+            <button class="btn btn-primary btn-lg btn-full" id="btn-scrape">
+                <span class="btn-icon">🚀</span>
+                <span class="btn-label">Start Scraping</span>
+            </button>
+        </div>
+    </aside>
+
+    <!-- ── Main Area ─────────────────────────────────────────────────────── -->
+    <main class="main-content">
+
+        <!-- Top bar -->
+        <header class="top-bar">
+            <div class="top-bar-left">
+                <h1 class="page-title">Hiring Intelligence <span class="title-accent">Dashboard</span></h1>
+                <div class="running-badge hidden" id="running-badge">
+                    <span class="pulse-dot"></span> Scraping…
+                </div>
+            </div>
+            <div class="top-bar-right">
+                <div class="search-wrap">
+                    <span class="search-icon">🔎</span>
+                    <input type="text" id="search-posts" class="input-field input-search" placeholder="Search results…" />
+                </div>
+                <div class="source-filter-wrap">
+                    <select id="source-filter" class="select-field">
+                        <option value="">All Sources</option>
+                        <option value="feed">User Posts (Feed)</option>
+                        <option value="jobs">Job Listings</option>
+                    </select>
+                </div>
+                <div class="export-group">
+                    <button class="btn btn-ghost btn-sm" id="btn-export-csv" title="Export CSV">⬇ CSV</button>
+                    <button class="btn btn-ghost btn-sm" id="btn-export-excel" title="Export Excel">⬇ Excel</button>
+                    <button class="btn btn-ghost btn-sm" id="btn-export-sheets" title="Push to Google Sheets">📊 Sheets</button>
+                </div>
+                <button class="btn btn-danger btn-sm" id="btn-clear-db" title="Clear all data">🗑 Clear DB</button>
+            </div>
+        </header>
+
+        <!-- Stats row -->
+        <div class="stats-row" id="stats-row">
+            <div class="stat-card">
+                <div class="stat-value" id="stat-total">—</div>
+                <div class="stat-label">Total Posts</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value accent" id="stat-new">—</div>
+                <div class="stat-label">New This Run</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value" id="stat-feed">—</div>
+                <div class="stat-label">User Posts</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value" id="stat-jobs">—</div>
+                <div class="stat-label">Job Listings</div>
+            </div>
+            <div class="stat-card">
+                <div class="stat-value" id="stat-last">—</div>
+                <div class="stat-label">Last Run</div>
+            </div>
+        </div>
+
+        <!-- Progress area -->
+        <div class="progress-area hidden" id="progress-area">
+            <div class="progress-header">
+                <span id="progress-status">Initialising...</span>
+                <span id="progress-count">0 posts</span>
+            </div>
+            <div class="progress-bar-wrap">
+                <div class="progress-bar-fill" id="progress-bar"></div>
+            </div>
+            <div class="progress-log" id="progress-log"></div>
+        </div>
+
+        <!-- Post cards grid -->
+        <div class="cards-toolbar">
+            <span class="cards-count" id="cards-count">0 results</span>
+            <button class="btn btn-ghost btn-xs" id="btn-load-more">Load more</button>
+        </div>
+
+        <div class="cards-grid" id="cards-grid">
+            <div class="empty-state" id="empty-state">
+                <div class="empty-icon">🔍</div>
+                <div class="empty-title">No posts yet</div>
+                <div class="empty-sub">Type a job role keyword and click <strong>Start Scraping</strong> to find user posts</div>
+            </div>
+        </div>
+
+    </main>
+
+    <!-- ── Post Detail Modal ─────────────────────────────────────────────── -->
+    <div class="modal-overlay hidden" id="modal-overlay">
+        <div class="modal" id="post-modal">
+            <button class="modal-close" id="modal-close">✕</button>
+            <div class="modal-body" id="modal-body"></div>
+        </div>
+    </div>
+
+    <!-- ── Toast ─────────────────────────────────────────────────────────── -->
+    <div class="toast-container" id="toast-container"></div>
+
+    <script src="/static/js/app.js"></script>
+</body>
+</html>
