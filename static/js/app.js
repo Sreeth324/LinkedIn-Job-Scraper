@@ -621,6 +621,98 @@ async function init() {
     renderHiringTerms();
     await refreshStats();
     await fetchAndRenderPosts(false);
+    await initAI();
 }
 
 init();
+
+// ── AI Chat Widget ────────────────────────────────────────────────────────────
+let aiEnabled = false;
+
+async function initAI() {
+    try {
+        const res = await fetch("/api/ai/status");
+        const data = await res.json();
+        aiEnabled = data.enabled;
+        const dot = document.getElementById("ai-status-dot");
+        const badge = document.getElementById("ai-model-badge");
+        if (dot) dot.style.background = aiEnabled ? "#22c55e" : "#ef4444";
+        if (badge && data.model) badge.textContent = data.model;
+    } catch (e) {
+        console.warn("AI status check failed:", e);
+    }
+}
+
+const aiChatToggle = document.getElementById("ai-chat-toggle");
+const aiChatPanel  = document.getElementById("ai-chat-panel");
+const aiChatClose  = document.getElementById("ai-chat-close");
+const aiChatInput  = document.getElementById("ai-chat-input");
+const aiChatSend   = document.getElementById("ai-chat-send");
+const aiChatMessages = document.getElementById("ai-chat-messages");
+
+if (aiChatToggle) {
+    aiChatToggle.addEventListener("click", () => {
+        aiChatPanel.classList.toggle("hidden");
+        if (!aiChatPanel.classList.contains("hidden")) {
+            aiChatInput.focus();
+        }
+    });
+}
+if (aiChatClose) {
+    aiChatClose.addEventListener("click", () => aiChatPanel.classList.add("hidden"));
+}
+
+function appendChatMessage(text, role = "user") {
+    const div = document.createElement("div");
+    div.className = `ai-chat-msg ${role === "user" ? "user-msg" : "ai-msg"}`;
+    div.innerHTML = role === "ai" ? text.replace(/\n/g, "<br>") : escHtml(text);
+    aiChatMessages.appendChild(div);
+    aiChatMessages.scrollTop = aiChatMessages.scrollHeight;
+}
+
+function appendChatThinking() {
+    const div = document.createElement("div");
+    div.className = "ai-chat-msg ai-msg ai-thinking";
+    div.id = "ai-thinking-indicator";
+    div.innerHTML = '<span class="thinking-dots"><span>.</span><span>.</span><span>.</span></span>';
+    aiChatMessages.appendChild(div);
+    aiChatMessages.scrollTop = aiChatMessages.scrollHeight;
+    return div;
+}
+
+async function sendAIMessage() {
+    const msg = aiChatInput ? aiChatInput.value.trim() : "";
+    if (!msg) return;
+    aiChatInput.value = "";
+    appendChatMessage(msg, "user");
+    const thinking = appendChatThinking();
+    if (aiChatSend) aiChatSend.disabled = true;
+
+    try {
+        const res = await fetch("/api/ai/chat", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ message: msg }),
+        });
+        const data = await res.json();
+        thinking.remove();
+        if (data.reply) {
+            appendChatMessage(data.reply, "ai");
+        } else {
+            appendChatMessage("❌ " + (data.error || "AI error"), "ai");
+        }
+    } catch (e) {
+        thinking.remove();
+        appendChatMessage("❌ Network error: " + e.message, "ai");
+    } finally {
+        if (aiChatSend) aiChatSend.disabled = false;
+        aiChatInput.focus();
+    }
+}
+
+if (aiChatSend) aiChatSend.addEventListener("click", sendAIMessage);
+if (aiChatInput) {
+    aiChatInput.addEventListener("keydown", e => {
+        if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendAIMessage(); }
+    });
+}

@@ -1,4 +1,7 @@
 import os
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # ── Paths ─────────────────────────────────────────────────────────────────────
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -19,6 +22,18 @@ SECRET_KEY = os.environ.get("FLASK_SECRET", "linkedin-scraper-secret-2024")
 DEBUG = True
 HOST = "127.0.0.1"
 PORT = 5000
+
+# ── AI (Experiential Labs — OpenAI-compatible gateway) ───────────────────────
+EXPERIENTIAL_API_KEY = os.environ.get("EXPERIENTIAL_API_KEY", "")
+EXPERIENTIAL_BASE_URL = "https://api.experientiallabs.ai/v1"
+
+# Models: gpt-6-astra for chat/analysis, fast model for batch extraction
+AI_CHAT_MODEL = "gpt-6-astra"       # flagship for assistant & query optimization
+AI_EXTRACT_MODEL = "gpt-6-astra"    # same model for extraction accuracy
+
+AI_ENABLED = bool(EXPERIENTIAL_API_KEY)  # graceful fallback if key missing
+AI_EXTRACT_BATCH_SIZE = 15               # posts per single AI extraction call
+AI_HIRING_CONFIDENCE_THRESHOLD = 0.35   # drop posts below this relevance score
 
 # ── Scraper ───────────────────────────────────────────────────────────────────
 # Default hiring search terms (used to filter posts)

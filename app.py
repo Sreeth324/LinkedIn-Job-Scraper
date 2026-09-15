@@ -14,6 +14,8 @@ Routes:
   GET  /api/export/excel     → Download Excel
   POST /api/export/sheets    → Push to Google Sheets
   DELETE /api/posts          → Clear all posts
+  POST /api/ai/chat          → AI assistant chat
+  GET  /api/ai/status        → AI availability status
 """
 
 import asyncio
@@ -30,7 +32,7 @@ from flask import Flask, Response, jsonify, request, send_file, render_template,
 
 import config
 from auth.credentials import save_credentials, load_credentials, credentials_exist, delete_credentials
-from data.db import init_db, get_posts, get_stats, delete_all_posts
+from data.db import init_db, get_posts, get_stats, delete_all_posts, get_recent_posts_for_chat
 from scraper import run_scraper
 
 # ── Logging setup ─────────────────────────────────────────────────────────────
@@ -171,8 +173,6 @@ def api_scrape():
                 batch_size, async_queue,
                 location_type=location_type,
                 location_name=location_name,
-                mode=mode,
-                profile_urls=profile_urls,
             )
         finally:
             _scrape_running = False
@@ -342,6 +342,37 @@ def api_export_sheets():
 
         return jsonify({"success": True, "url": sh.url, "rows": len(posts)})
     except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ── AI Endpoints ──────────────────────────────────────────────────────────────
+
+@app.route("/api/ai/status", methods=["GET"])
+def api_ai_status():
+    """Return AI availability and model info."""
+    return jsonify({
+        "enabled": config.AI_ENABLED,
+        "model": config.AI_CHAT_MODEL if config.AI_ENABLED else None,
+        "extract_model": config.AI_EXTRACT_MODEL if config.AI_ENABLED else None,
+    })
+
+
+@app.route("/api/ai/chat", methods=["POST"])
+def api_ai_chat():
+    """AI chat assistant — answers questions about scraped data."""
+    data = request.get_json() or {}
+    user_message = data.get("message", "").strip()
+    if not user_message:
+        return jsonify({"error": "message is required"}), 400
+
+    try:
+        from ai.chat import chat
+        posts = get_recent_posts_for_chat(limit=50)
+        stats = get_stats()
+        answer = chat(user_message, posts, stats)
+        return jsonify({"reply": answer, "ai_enabled": config.AI_ENABLED})
+    except Exception as e:
+        logger.error("AI chat endpoint error: %s", e)
         return jsonify({"error": str(e)}), 500
 
 

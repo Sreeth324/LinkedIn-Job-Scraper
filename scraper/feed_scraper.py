@@ -1,7 +1,9 @@
-"""
+﻿"""
 scraper/feed_scraper.py
 High-speed LinkedIn Content & Feed Search scraper for user posts.
 Uses in-browser JavaScript batch extraction for ultra-fast performance.
+Post data is then enriched by GPT-6 Astra for accurate extraction and
+relevance filtering (removes junk posts before saving to DB).
 """
 
 import asyncio
@@ -15,7 +17,6 @@ from playwright.async_api import Page
 
 import config
 from scraper.stealth import human_scroll, short_delay, page_load_delay, check_for_checkpoint, micro_delay
-from scraper.extractor import extract_all
 
 logger = logging.getLogger(__name__)
 
@@ -62,7 +63,7 @@ def _build_feed_search_url(
     )
 
 
-# ── Fast In-Browser Batch Extraction JS ────────────────────────────────────────
+# â”€â”€ Fast In-Browser Batch Extraction JS â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 _BATCH_EXTRACT_JS = """
 () => {
     // Expand 'see more' buttons quickly
@@ -138,7 +139,7 @@ _BATCH_EXTRACT_JS = """
                 "time, .update-components-actor__sub-description, " +
                 ".feed-shared-actor__sub-description, span.feed-shared-actor__sub-description"
             );
-            const timestampText = timeEl ? timeEl.innerText.trim().split('•')[0].trim() : "";
+            const timestampText = timeEl ? timeEl.innerText.trim().split('â€¢')[0].trim() : "";
 
             // Reactions
             const reactEl = card.querySelector(
@@ -208,7 +209,10 @@ async def scrape_feed(
 ) -> list[dict]:
     """
     Scrape LinkedIn Content search results for posts posted by users with high speed.
+    Uses AI batch extraction for accurate, enriched data with junk filtering.
     """
+    from scraper.ai_extractor import extract_batch
+
     url = _build_feed_search_url(
         keyword=keyword,
         date_filter=date_filter,
@@ -225,7 +229,7 @@ async def scrape_feed(
     if checkpoint:
         logger.error("Checkpoint on feed page: %s", checkpoint)
         if progress_callback:
-            await progress_callback(f"⚠️ LinkedIn checkpoint detected: {checkpoint}", 0)
+            await progress_callback(f"âš ï¸ LinkedIn checkpoint detected: {checkpoint}", 0)
         return []
 
     posts = []
@@ -234,14 +238,21 @@ async def scrape_feed(
     max_scroll_attempts = 15
     consecutive_empty_scrolls = 0
 
-    while len(posts) < target_count and scroll_attempts < max_scroll_attempts:
-        # Fast batch extraction inside browser in one single call
-        raw_cards = await page.evaluate(_BATCH_EXTRACT_JS)
-        new_in_this_pass = 0
+    # Buffer raw cards between AI batch calls
+    raw_buffer: list[dict] = []
+    seen_texts: set[str] = set()
 
-        for raw in raw_cards:
-            if len(posts) >= target_count:
-                break
+    async def _flush_ai_batch(raw_cards: list[dict]) -> list[dict]:
+        """Run AI extraction on a batch of raw cards and return enriched post dicts."""
+        texts = [r["post_text"] for r in raw_cards]
+        ai_results = await extract_batch(texts)
+
+        enriched = []
+        for raw, ai in zip(raw_cards, ai_results):
+            # Filter low-confidence posts
+            if ai["hiring_confidence"] < config.AI_HIRING_CONFIDENCE_THRESHOLD:
+                logger.debug("Skipped low-confidence post (%.2f): %sâ€¦", ai["hiring_confidence"], raw["post_text"][:40])
+                continue
 
             post_text = raw["post_text"]
             author_name = raw["author_name"]
@@ -252,17 +263,14 @@ async def scrape_feed(
 
             if post_id in seen_ids:
                 continue
-
             seen_ids.add(post_id)
-            new_in_this_pass += 1
 
             post_url = raw_post_url if raw_post_url else (
-                raw["author_url"] if raw["author_url"] else f"https://www.linkedin.com/search/results/content/?keywords={urllib.parse.quote(keyword or 'hiring')}"
+                raw["author_url"] if raw["author_url"]
+                else f"https://www.linkedin.com/search/results/content/?keywords={urllib.parse.quote(keyword or 'hiring')}"
             )
 
-            extracted = extract_all(post_text)
-
-            post_dict = {
+            enriched.append({
                 "post_id": post_id,
                 "source": "feed",
                 "author_name": author_name,
@@ -274,21 +282,55 @@ async def scrape_feed(
                 "timestamp_text": raw["timestamp_text"],
                 "reactions": raw["reactions"],
                 "comments": raw["comments"],
-                "job_title": extracted["job_title"] or "",
-                "company": extracted["company"] or "",
-                "location": extracted["location"] or "",
-                "emails": ", ".join(extracted["emails"]),
-                "phones": ", ".join(extracted["phones"]),
-                "hashtags": ", ".join(extracted["hashtags"]),
+                # AI-enriched fields
+                "job_title": ai.get("job_title") or "",
+                "company": ai.get("company") or "",
+                "location": ai.get("location") or "",
+                "emails": ", ".join(ai.get("emails") or []),
+                "phones": ", ".join(ai.get("phones") or []),
+                "hashtags": "",  # kept for backward compat
+                "skills": ", ".join(ai.get("skills") or []),
+                "experience_level": ai.get("experience_level") or "",
+                "salary_range": ai.get("salary_range") or "",
+                "ai_score": ai.get("ai_score", 0),
                 "scraped_at": datetime.utcnow().isoformat(),
-            }
-            posts.append(post_dict)
+            })
+        return enriched
+
+    while len(posts) < target_count and scroll_attempts < max_scroll_attempts:
+        raw_cards = await page.evaluate(_BATCH_EXTRACT_JS)
+        new_in_this_pass = 0
+
+        # Deduplicate by text before buffering
+        for raw in raw_cards:
+            text_key = raw["post_text"][:80]
+            if text_key in seen_texts:
+                continue
+            seen_texts.add(text_key)
+            raw_buffer.append(raw)
+
+        # Process in AI batches when buffer is full or we have enough
+        batch_size = config.AI_EXTRACT_BATCH_SIZE
+        while len(raw_buffer) >= batch_size or (len(raw_buffer) > 0 and len(posts) + len(raw_buffer) >= target_count):
+            batch = raw_buffer[:batch_size]
+            raw_buffer = raw_buffer[batch_size:]
 
             if progress_callback:
                 await progress_callback(
-                    f"📄 [{len(posts)}/{target_count}] {author_name[:20]}: {post_text[:40]}...",
-                    len(posts),
+                    f"ðŸ¤– AI analyzing batch of {len(batch)} posts...", len(posts)
                 )
+
+            enriched = await _flush_ai_batch(batch)
+            for p in enriched:
+                if len(posts) >= target_count:
+                    break
+                posts.append(p)
+                new_in_this_pass += 1
+                if progress_callback:
+                    await progress_callback(
+                        f"âœ… [{len(posts)}/{target_count}] {p['author_name'][:20]}: {p['post_text'][:40]}...",
+                        len(posts),
+                    )
 
         if len(posts) >= target_count:
             break
@@ -309,6 +351,16 @@ async def scrape_feed(
         if checkpoint:
             logger.warning("Checkpoint during scroll: %s", checkpoint)
             break
+
+    # Flush any remaining buffer
+    if raw_buffer and len(posts) < target_count:
+        if progress_callback:
+            await progress_callback(f"ðŸ¤– AI analyzing final batch of {len(raw_buffer)} posts...", len(posts))
+        enriched = await _flush_ai_batch(raw_buffer)
+        for p in enriched:
+            if len(posts) >= target_count:
+                break
+            posts.append(p)
 
     logger.info("Feed scraper finished. Collected %d user posts in %d scrolls", len(posts), scroll_attempts)
     return posts

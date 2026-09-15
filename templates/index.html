@@ -203,6 +203,39 @@
     <!-- ── Toast ─────────────────────────────────────────────────────────── -->
     <div class="toast-container" id="toast-container"></div>
 
+    <!-- ── AI Chat Widget ────────────────────────────────────────────────── -->
+    <div class="ai-chat-widget" id="ai-chat-widget">
+        <button class="ai-chat-toggle" id="ai-chat-toggle" title="AI Assistant">
+            <span class="ai-chat-icon">🤖</span>
+            <span class="ai-chat-label">Ask AI</span>
+            <span class="ai-status-dot" id="ai-status-dot"></span>
+        </button>
+        <div class="ai-chat-panel hidden" id="ai-chat-panel">
+            <div class="ai-chat-header">
+                <div class="ai-chat-title">
+                    <span>🤖</span>
+                    <span>AI Assistant</span>
+                    <span class="ai-model-badge" id="ai-model-badge">GPT-6 Astra</span>
+                </div>
+                <button class="ai-chat-close" id="ai-chat-close">✕</button>
+            </div>
+            <div class="ai-chat-messages" id="ai-chat-messages">
+                <div class="ai-chat-msg ai-msg">
+                    👋 Hi! I can analyze your scraped LinkedIn data. Try asking:<br><br>
+                    • <em>"Which companies are hiring React devs?"</em><br>
+                    • <em>"Summarize the latest posts"</em><br>
+                    • <em>"What roles are most common?"</em><br>
+                    • <em>"Suggest better search keywords"</em>
+                </div>
+            </div>
+            <div class="ai-chat-input-area">
+                <input type="text" class="ai-chat-input" id="ai-chat-input"
+                    placeholder="Ask anything about your data…" autocomplete="off" />
+                <button class="ai-chat-send" id="ai-chat-send">➤</button>
+            </div>
+        </div>
+    </div>
+
     <script src="/static/js/app.js"></script>
 </body>
 </html>

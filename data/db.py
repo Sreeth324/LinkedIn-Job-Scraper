@@ -2,6 +2,7 @@
 data/db.py
 SQLite database layer for LinkedIn posts.
 Handles storage, deduplication (post_id as primary key), and retrieval.
+Includes AI-enriched columns: ai_score, skills, experience_level, salary_range.
 """
 
 import sqlite3
@@ -35,7 +36,11 @@ CREATE TABLE IF NOT EXISTS posts (
     hashtags TEXT,
     scraped_at TEXT,
     keyword TEXT,
-    date_filter TEXT
+    date_filter TEXT,
+    ai_score INTEGER DEFAULT 0,
+    skills TEXT DEFAULT '',
+    experience_level TEXT DEFAULT '',
+    salary_range TEXT DEFAULT ''
 );
 """
 
@@ -50,6 +55,14 @@ CREATE TABLE IF NOT EXISTS scrape_runs (
 );
 """
 
+# Columns added in AI update — auto-migrated if not present
+_AI_COLUMNS = [
+    ("ai_score", "INTEGER DEFAULT 0"),
+    ("skills", "TEXT DEFAULT ''"),
+    ("experience_level", "TEXT DEFAULT ''"),
+    ("salary_range", "TEXT DEFAULT ''"),
+]
+
 
 def get_connection() -> sqlite3.Connection:
     conn = sqlite3.connect(config.DB_PATH)
@@ -57,11 +70,22 @@ def get_connection() -> sqlite3.Connection:
     return conn
 
 
+def _migrate_db(conn: sqlite3.Connection) -> None:
+    """Add new AI columns to existing databases without data loss."""
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(posts)").fetchall()}
+    for col_name, col_def in _AI_COLUMNS:
+        if col_name not in existing:
+            conn.execute(f"ALTER TABLE posts ADD COLUMN {col_name} {col_def}")
+            logger.info("DB migration: added column '%s'", col_name)
+    conn.commit()
+
+
 def init_db() -> None:
-    """Create tables if they don't exist."""
+    """Create tables if they don't exist and migrate schema."""
     with get_connection() as conn:
         conn.execute(CREATE_TABLE_SQL)
         conn.execute(CREATE_RUNS_TABLE_SQL)
+        _migrate_db(conn)
         conn.commit()
     logger.info("Database initialised at %s", config.DB_PATH)
 
@@ -88,15 +112,25 @@ def insert_posts(posts: list[dict], keyword: str = "", date_filter: str = "") ->
                         post_id, source, author_name, author_headline, author_url,
                         author_avatar, post_text, post_url, timestamp_text,
                         reactions, comments, job_title, company, location,
-                        emails, phones, hashtags, scraped_at, keyword, date_filter
+                        emails, phones, hashtags, scraped_at, keyword, date_filter,
+                        ai_score, skills, experience_level, salary_range
                     ) VALUES (
                         :post_id, :source, :author_name, :author_headline, :author_url,
                         :author_avatar, :post_text, :post_url, :timestamp_text,
                         :reactions, :comments, :job_title, :company, :location,
-                        :emails, :phones, :hashtags, :scraped_at, :keyword, :date_filter
+                        :emails, :phones, :hashtags, :scraped_at, :keyword, :date_filter,
+                        :ai_score, :skills, :experience_level, :salary_range
                     )
                     """,
-                    {**post, "keyword": keyword, "date_filter": date_filter},
+                    {
+                        **post,
+                        "keyword": keyword,
+                        "date_filter": date_filter,
+                        "ai_score": post.get("ai_score", 0),
+                        "skills": post.get("skills", ""),
+                        "experience_level": post.get("experience_level", ""),
+                        "salary_range": post.get("salary_range", ""),
+                    },
                 )
                 if conn.execute("SELECT changes()").fetchone()[0] > 0:
                     inserted += 1
@@ -136,11 +170,25 @@ def get_posts(
     if search:
         query += " AND (post_text LIKE ? OR author_name LIKE ? OR job_title LIKE ? OR company LIKE ?)"
         params.extend([f"%{search}%"] * 4)
-    query += " ORDER BY scraped_at DESC LIMIT ? OFFSET ?"
+    query += " ORDER BY ai_score DESC, scraped_at DESC LIMIT ? OFFSET ?"
     params.extend([limit, offset])
 
     with get_connection() as conn:
         rows = conn.execute(query, params).fetchall()
+    return [dict(row) for row in rows]
+
+
+def get_recent_posts_for_chat(limit: int = 50) -> list[dict]:
+    """Return recent posts with AI fields for the chat assistant context."""
+    with get_connection() as conn:
+        rows = conn.execute(
+            """SELECT author_name, job_title, company, location, skills,
+                      experience_level, salary_range, emails, post_text, ai_score
+               FROM posts
+               ORDER BY ai_score DESC, scraped_at DESC
+               LIMIT ?""",
+            (limit,),
+        ).fetchall()
     return [dict(row) for row in rows]
 
 
@@ -151,6 +199,7 @@ def get_stats() -> dict:
         feed_count = conn.execute("SELECT COUNT(*) FROM posts WHERE source='feed'").fetchone()[0]
         jobs_count = conn.execute("SELECT COUNT(*) FROM posts WHERE source='jobs'").fetchone()[0]
         profile_count = conn.execute("SELECT COUNT(*) FROM posts WHERE source='profile'").fetchone()[0]
+        ai_enriched = conn.execute("SELECT COUNT(*) FROM posts WHERE ai_score > 0").fetchone()[0]
         last_run = conn.execute(
             "SELECT run_at, new_posts FROM scrape_runs ORDER BY id DESC LIMIT 1"
         ).fetchone()
@@ -159,6 +208,7 @@ def get_stats() -> dict:
         "feed": feed_count,
         "jobs": jobs_count,
         "profiles": profile_count,
+        "ai_enriched": ai_enriched,
         "last_run_at": last_run["run_at"] if last_run else None,
         "last_run_new": last_run["new_posts"] if last_run else 0,
     }

@@ -8,6 +8,7 @@ Uses page.fill() for reliable form input (no click-then-type fragility).
 import asyncio
 import logging
 import os
+import re
 from datetime import datetime
 from playwright.async_api import async_playwright, BrowserContext, Page
 
@@ -236,32 +237,44 @@ class LinkedInBrowser:
                 await asyncio.sleep(2)
 
             # ── 3. Find email field ───────────────────────────────────────────
-            # LinkedIn shows two different sign-in forms:
-            # A) /login page:     #username  (id="username")
-            # B) homepage widget: input[name="session_key"] inside .sign-in-form
-            # Both are now covered by the selector list below.
+            # LinkedIn now renders duplicate hidden input trees in the DOM, so we must
+            # target :visible elements specifically to avoid matching hidden inputs.
             EMAIL_SELECTORS = [
-                "#username",                                   # /login dedicated page
-                "input[name='session_key']",                   # homepage widget
-                "input[autocomplete='username']",              # both forms
-                ".sign-in-form input[type='text']",            # homepage widget fallback
-                "input[placeholder*='Email']",
-                "input[placeholder*='phone']",
-                "input[type='email']",
-                "input[name='email']",
-                ".login__form input:first-of-type",
+                "input[type='email']:visible",
+                "#username:visible",
+                "input[name='session_key']:visible",
+                "input[autocomplete='username']:visible",
+                "input[placeholder*='Email']:visible",
+                "input[placeholder*='phone']:visible",
+                ".sign-in-form input[type='text']:visible",
+                "input[name='email']:visible",
+                ".login__form input:first-of-type:visible",
             ]
-            email_sel = None
+            email_loc = None
             for sel in EMAIL_SELECTORS:
                 try:
-                    await self.page.wait_for_selector(sel, state="visible", timeout=8000)
-                    email_sel = sel
-                    logger.info("Email field: %s", sel)
-                    break
+                    loc = self.page.locator(sel).first
+                    if await loc.is_visible(timeout=3000):
+                        email_loc = loc
+                        logger.info("Email field found: %s", sel)
+                        break
                 except Exception:
                     continue
 
-            if not email_sel:
+            # Fallback: find any visible input intended for email/user via JS
+            if not email_loc:
+                try:
+                    el_handle = await self.page.evaluate_handle('''() => {
+                        const inputs = Array.from(document.querySelectorAll('input'));
+                        return inputs.find(i => (i.type === 'email' || i.type === 'text' || i.name.includes('user') || i.id.includes('user')) && i.offsetParent !== null);
+                    }''')
+                    if el_handle and await el_handle.as_element():
+                        email_loc = el_handle.as_element()
+                        logger.info("Email field found via JS element scan")
+                except Exception:
+                    pass
+
+            if not email_loc:
                 ss = await self._screenshot("no_email_field")
                 current_url = self.page.url
                 return False, (
@@ -280,57 +293,84 @@ class LinkedInBrowser:
 
             # ── 4. Find password field ────────────────────────────────────────
             PASS_SELECTORS = [
-                "#password",
-                "input[name='session_password']",
-                "input[autocomplete='current-password']",
-                "input[type='password']",
+                "input[type='password']:visible",
+                "#password:visible",
+                "input[name='session_password']:visible",
+                "input[autocomplete='current-password']:visible",
             ]
-            pass_sel = None
+            pass_loc = None
             for sel in PASS_SELECTORS:
                 try:
-                    await self.page.wait_for_selector(sel, state="visible", timeout=5000)
-                    pass_sel = sel
-                    break
-                except Exception:
-                    continue
-
-            if not pass_sel:
-                return False, "Password field not found on the login page."
-
-            # ── 5. Fill credentials with page.fill() ──────────────────────────
-            await self.page.fill(email_sel, "")
-            await asyncio.sleep(0.4)
-            await self.page.fill(email_sel, email)
-            await asyncio.sleep(0.7)
-            await self.page.fill(pass_sel, "")
-            await asyncio.sleep(0.4)
-            await self.page.fill(pass_sel, password)
-            await asyncio.sleep(1.0)
-            logger.info("Credentials filled via page.fill()")
-
-            # ── 6. Submit ─────────────────────────────────────────────────────
-            submitted = False
-            for sel in [
-                "button[type='submit']",
-                ".btn__primary--large",
-                "button.sign-in-form__submit-btn--full",
-                "button[data-id='sign-in-form__submit-btn']",
-                ".sign-in-form__submit-btn",
-                "button[aria-label*='Sign in']",
-            ]:
-                try:
-                    btn = await self.page.query_selector(sel)
-                    if btn:
-                        await btn.click()
-                        submitted = True
-                        logger.info("Clicked submit: %s", sel)
+                    loc = self.page.locator(sel).first
+                    if await loc.is_visible(timeout=3000):
+                        pass_loc = loc
+                        logger.info("Password field found: %s", sel)
                         break
                 except Exception:
                     continue
 
+            if not pass_loc:
+                try:
+                    el_handle = await self.page.evaluate_handle('''() => {
+                        const inputs = Array.from(document.querySelectorAll('input'));
+                        return inputs.find(i => i.type === 'password' && i.offsetParent !== null);
+                    }''')
+                    if el_handle and await el_handle.as_element():
+                        pass_loc = el_handle.as_element()
+                        logger.info("Password field found via JS element scan")
+                except Exception:
+                    pass
+
+            if not pass_loc:
+                return False, "Password field not found on the login page."
+
+            # ── 5. Fill credentials ───────────────────────────────────────────
+            await email_loc.fill("")
+            await asyncio.sleep(0.4)
+            await email_loc.fill(email)
+            await asyncio.sleep(0.7)
+            await pass_loc.fill("")
+            await asyncio.sleep(0.4)
+            await pass_loc.fill(password)
+            await asyncio.sleep(1.0)
+            logger.info("Credentials filled successfully")
+
+            # ── 6. Submit ─────────────────────────────────────────────────────
+            # CRITICAL: We must match ONLY the exact "Sign in" button and NOT
+            # "Sign in with Microsoft" or "Sign in with Apple".
+            submitted = False
+
+            # Method A: Try exact regex match on visible buttons
+            try:
+                exact_btn = self.page.locator("button:visible").filter(
+                    has_text=re.compile(r"^\s*Sign in\s*$", re.IGNORECASE)
+                ).first
+                if await exact_btn.is_visible(timeout=2000):
+                    await exact_btn.click()
+                    submitted = True
+                    logger.info("Clicked exact 'Sign in' button")
+            except Exception as e:
+                logger.debug("Exact button locator error: %s", e)
+
+            # Method B: JS evaluation finding exact text match
             if not submitted:
-                await self.page.press(pass_sel, "Enter")
-                logger.info("Submitted via Enter")
+                try:
+                    clicked = await self.page.evaluate('''() => {
+                        const btns = Array.from(document.querySelectorAll('button'));
+                        const btn = btns.find(b => b.innerText.trim().toLowerCase() === 'sign in' && b.offsetParent !== null);
+                        if (btn) { btn.click(); return true; }
+                        return false;
+                    }''')
+                    if clicked:
+                        submitted = True
+                        logger.info("Clicked exact 'Sign in' button via JS")
+                except Exception as e:
+                    logger.debug("JS submit error: %s", e)
+
+            # Method C: Press Enter on password input field (natively submits login form)
+            if not submitted:
+                await pass_loc.press("Enter")
+                logger.info("Submitted login form via Enter key")
 
             # ── 7. Wait for navigation ────────────────────────────────────────
             try:

@@ -15,7 +15,6 @@ from playwright.async_api import Page
 
 import config
 from scraper.stealth import human_scroll, short_delay, page_load_delay, check_for_checkpoint, micro_delay
-from scraper.extractor import extract_all
 
 logger = logging.getLogger(__name__)
 
@@ -166,6 +165,10 @@ async def scrape_jobs(
                 "emails": "",
                 "phones": "",
                 "hashtags": "",
+                "skills": "",
+                "experience_level": "",
+                "salary_range": "",
+                "ai_score": 60,  # Job listings are definitively hiring posts
                 "scraped_at": datetime.utcnow().isoformat(),
             })
 

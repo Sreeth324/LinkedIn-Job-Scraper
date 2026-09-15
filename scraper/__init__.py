@@ -1,8 +1,12 @@
-"""
+﻿"""
 scraper/__init__.py
 Main scraper orchestrator: scrapes LinkedIn user posts from feed/content search
 based on job role keyword, location, and date filters, enforces anti-ban cool-down,
 handles deduplication, and emits real-time progress events.
+
+AI enhancements:
+- Query optimization: GPT-6 Astra generates optimized search queries
+- AI extraction: batch post enrichment with hiring confidence filtering
 """
 
 import asyncio
@@ -35,7 +39,7 @@ async def run_scraper(
     location_name: str = "",
 ) -> dict:
     """
-    Full scraping session: login → scrape user posts from feed search → save → return summary.
+    Full scraping session: login â†’ AI query optimization â†’ scrape user posts â†’ save â†’ return summary.
 
     Emits progress messages to progress_queue as dicts:
         {"message": str, "count": int, "done": bool, "error": str | None}
@@ -45,11 +49,11 @@ async def run_scraper(
     async def progress(msg: str, count: int = 0):
         await progress_queue.put({"message": msg, "count": count, "done": False, "error": None})
 
-    # ── Cool-down enforcement ─────────────────────────────────────────────────
+    # â”€â”€ Cool-down enforcement â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     elapsed = time.time() - _last_run_time
     if _last_run_time > 0 and elapsed < config.MIN_SESSION_COOLDOWN_SECS:
         wait_secs = int(config.MIN_SESSION_COOLDOWN_SECS - elapsed)
-        await progress(f"⏳ Cool-down active. Please wait {wait_secs}s before next run.")
+        await progress(f"â³ Cool-down active. Please wait {wait_secs}s before next run.")
         await progress_queue.put({
             "message": f"Cool-down {wait_secs}s remaining.",
             "count": 0,
@@ -60,23 +64,39 @@ async def run_scraper(
 
     loc_desc = "Global (Worldwide)"
     if location_type == "india":
-        loc_desc = f"India — {location_name}" if location_name.strip() else "India (All)"
+        loc_desc = f"India â€” {location_name}" if location_name.strip() else "India (All)"
 
-    await progress(f"🚀 Searching LinkedIn for user posts regarding '{keyword or 'Hiring'}'")
-    await progress(f"📍 Location: {loc_desc} | Date: {date_filter} | Target: {batch_size} posts")
+    await progress(f"ðŸš€ Searching LinkedIn for user posts regarding '{keyword or 'Hiring'}'")
+    await progress(f"ðŸ“ Location: {loc_desc} | Date: {date_filter} | Target: {batch_size} posts")
 
-    # ── Load existing IDs for deduplication ───────────────────────────────────
+    # â”€â”€ AI Query Optimization â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    optimized_queries = [keyword]
+    if config.AI_ENABLED and keyword:
+        try:
+            from ai.query_optimizer import optimize_search_queries
+            await progress("ðŸ§  AI optimizing search queries...")
+            optimized_queries = optimize_search_queries(
+                keyword=keyword,
+                location_type=location_type,
+                location_name=location_name,
+                hiring_terms=hiring_terms,
+            )
+            await progress(f"âœ¨ AI generated {len(optimized_queries)} optimized queries: {', '.join(repr(q) for q in optimized_queries)}")
+        except Exception as e:
+            logger.warning("Query optimization failed: %s â€” using original keyword", e)
+
+    # â”€â”€ Load existing IDs for deduplication â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     existing_ids = get_all_post_ids()
-    await progress(f"🗄️ Loaded {len(existing_ids)} existing post IDs from database")
+    await progress(f"ðŸ—„ï¸ Loaded {len(existing_ids)} existing post IDs from database")
 
     browser = LinkedInBrowser()
     all_posts = []
 
     try:
-        await progress("🌐 Launching browser...")
+        await progress("ðŸŒ Launching browser...")
         await browser.start()
 
-        await progress("🔐 Checking session / logging in...")
+        await progress("ðŸ” Checking session / logging in...")
         logged_in, login_reason = await browser.ensure_logged_in(email, password)
         if not logged_in:
             for line in login_reason.strip().splitlines():
@@ -88,29 +108,35 @@ async def run_scraper(
             })
             return {"error": "LOGIN_FAILED"}
 
-        await progress(f"✅ {login_reason}")
+        await progress(f"âœ… {login_reason}")
 
-        # ── Feed User Posts Scraping ──────────────────────────────────────────
-        await progress(f"📰 Scraping LinkedIn user posts for '{keyword}'...")
+        # â”€â”€ Feed User Posts Scraping â€” try each optimized query â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+        for i, query in enumerate(optimized_queries):
+            if len(all_posts) >= batch_size:
+                break
 
-        feed_posts = await scrape_feed(
-            page=browser.page,
-            keyword=keyword,
-            date_filter=date_filter,
-            hiring_terms=hiring_terms,
-            target_count=batch_size,
-            existing_ids=existing_ids,
-            location_type=location_type,
-            location_name=location_name,
-            progress_callback=progress,
-        )
-        all_posts.extend(feed_posts)
-        await progress(f"✅ Scraped {len(feed_posts)} user posts", len(feed_posts))
+            remaining_target = batch_size - len(all_posts)
+            query_label = f"query {i+1}/{len(optimized_queries)}" if len(optimized_queries) > 1 else "query"
+            await progress(f"ðŸ“° Scraping LinkedIn posts ({query_label}): '{query}'...")
 
-        # If feed posts reached less than target and keyword is present, supplement with job listings if needed
+            feed_posts = await scrape_feed(
+                page=browser.page,
+                keyword=query,
+                date_filter=date_filter,
+                hiring_terms=hiring_terms,
+                target_count=remaining_target,
+                existing_ids=existing_ids | {p["post_id"] for p in all_posts},
+                location_type=location_type,
+                location_name=location_name,
+                progress_callback=progress,
+            )
+            all_posts.extend(feed_posts)
+            await progress(f"âœ… Query {i+1} yielded {len(feed_posts)} posts. Total: {len(all_posts)}", len(all_posts))
+
+        # If feed posts reached less than target, supplement with job listings
         if len(all_posts) < batch_size:
             remaining = batch_size - len(all_posts)
-            await progress(f"💼 Searching job listings for '{keyword}' to reach target count...")
+            await progress(f"ðŸ’¼ Searching job listings for '{keyword}' to reach target count...")
             job_posts = await scrape_jobs(
                 page=browser.page,
                 keyword=keyword,
@@ -122,19 +148,19 @@ async def run_scraper(
                 progress_callback=progress,
             )
             all_posts.extend(job_posts)
-            await progress(f"✅ Total collected: {len(all_posts)} posts and listings", len(all_posts))
+            await progress(f"âœ… Total collected: {len(all_posts)} posts and listings", len(all_posts))
 
     except Exception as e:
         logger.exception("Scraper error: %s", e)
         await progress_queue.put({
-            "message": f"❌ Scraper error: {e}",
+            "message": f"âŒ Scraper error: {e}",
             "count": len(all_posts), "done": True, "error": str(e),
         })
         return {"error": str(e)}
     finally:
         await browser.close()
 
-    # ── Save to DB ────────────────────────────────────────────────────────────
+    # â”€â”€ Save to DB â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     new_count = insert_posts(all_posts, keyword=keyword, date_filter=date_filter)
     stats = get_stats()
     _last_run_time = time.time()
@@ -142,7 +168,7 @@ async def run_scraper(
     log_run(keyword, date_filter, new_count, stats["total"])
 
     await progress_queue.put({
-        "message": f"🎉 Done! {new_count} new posts saved. Total in DB: {stats['total']}",
+        "message": f"ðŸŽ‰ Done! {new_count} new posts saved. Total in DB: {stats['total']}",
         "count": new_count,
         "done": True,
         "error": None,
@@ -150,3 +176,5 @@ async def run_scraper(
     })
 
     return {"new": new_count, "total": stats["total"], "stats": stats}
+
+
